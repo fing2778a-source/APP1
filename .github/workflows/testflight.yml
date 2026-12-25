@@ -1,0 +1,97 @@
+name: Yiban TestFlight upload
+on:
+  workflow_dispatch:
+    inputs:
+      authorize_upload:
+        type: boolean
+        default: false
+        required: true
+        description: 'I represent the authorized Apple team and approve signing and uploading this build to App Store Connect'
+      create_missing:
+        type: boolean
+        default: false
+        description: 'Allow Apple to create missing identifiers, distribution certificates and profiles for this team'
+permissions:
+  contents: read
+concurrency:
+  group: yiban-testflight
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    if: github.ref == 'refs/heads/main' && inputs.authorize_upload
+    runs-on: macos-26-intel
+    environment: testflight
+    timeout-minutes: 40
+    env:
+      BUNDLE_ID: com.yiban.offline.p72k
+    steps:
+      - name: Confirm team configuration without printing values
+        env:
+          READY: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID != '' && secrets.APP_STORE_CONNECT_KEY_IDENTIFIER != '' && secrets.APP_STORE_CONNECT_PRIVATE_KEY != '' && secrets.CERTIFICATE_PRIVATE_KEY != '' }}
+        run: |
+          if [[ "$READY" != true ]]; then
+            echo "::error::The testflight environment needs the four signing secrets listed in TESTFLIGHT.md."
+            exit 1
+          fi
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Check release sources and prepare tools
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun swiftc Yiban/Core.swift Tests/main.swift -o "$RUNNER_TEMP/core-tests"
+          "$RUNNER_TEMP/core-tests"
+          python -m pip install 'codemagic-cli-tools==0.73.4'
+          xcodebuild -resolvePackageDependencies -project Yiban.xcodeproj -scheme Yiban
+          python - <<'PY'
+          from pathlib import Path
+          import os, time, re
+          p = Path("Yiban.xcodeproj/project.pbxproj")
+          content = p.read_text()
+          assert content.count('PRODUCT_BUNDLE_IDENTIFIER = "' + os.environ["BUNDLE_ID"] + '"') == 2
+          seq = int(time.time() // 60)
+          build = f"{seq // 10000}.{seq // 100 % 100}.{seq % 100}"
+          content, n = re.subn(r'CURRENT_PROJECT_VERSION = "[0-9.]+";', f'CURRENT_PROJECT_VERSION = "{build}";', content)
+          assert n == 2
+          print("Build", build)
+          p.write_text(content)
+          PY
+      - name: Fetch Apple distribution signing files
+        env:
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APP_STORE_CONNECT_KEY_IDENTIFIER }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          CERTIFICATE_PRIVATE_KEY: ${{ secrets.CERTIFICATE_PRIVATE_KEY }}
+          ALLOW_CREATE: ${{ inputs.create_missing }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keychain initialize
+          flags=(--type IOS_APP_STORE --strict-match-identifier)
+          if [[ "$ALLOW_CREATE" == true ]]; then flags+=(--create); fi
+          app-store-connect fetch-signing-files "$BUNDLE_ID" "${flags[@]}"
+          keychain add-certificates
+      - name: Archive, sign and check the exact app
+        run: |
+          set -euo pipefail
+          xcode-project use-profiles --project Yiban.xcodeproj
+          xcode-project build-ipa --project Yiban.xcodeproj --scheme Yiban
+          packages=(build/ios/ipa/*.ipa)
+          [[ ${#packages[@]} == 1 && -s "${packages[0]}" ]]
+          ditto -x -k "${packages[0]}" "$RUNNER_TEMP/check"
+          app="$RUNNER_TEMP/check/Payload/Yiban.app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$BUNDLE_ID"
+          xcrun lipo "$app/Yiban" -verify_arch arm64
+          test -s "$app/embedded.mobileprovision"
+          codesign --verify --deep --strict "$app"
+      - name: Upload only to App Store Connect without submitting for review
+        env:
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.APP_STORE_CONNECT_KEY_IDENTIFIER }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: app-store-connect publish --path 'build/ios/ipa/*.ipa'
