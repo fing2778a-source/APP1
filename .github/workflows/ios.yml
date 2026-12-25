@@ -36,11 +36,11 @@ jobs:
           app="$RUNNER_TEMP/YibanBuild/Build/Products/Release-iphoneos/Yiban.app"
           test -x "$app/Yiban"
           test "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$app/Info.plist")" = iPhoneOS
-          xcrun lipo -verify_arch arm64 "$app/Yiban"
+          xcrun lipo "$app/Yiban" -verify_arch arm64
           plutil -lint "$app/Info.plist"
           if otool -L "$app/Yiban" | grep -q '@rpath/llama.framework/llama'; then
             test -f "$app/Frameworks/llama.framework/llama"
-            xcrun lipo -verify_arch arm64 "$app/Frameworks/llama.framework/llama"
+            xcrun lipo "$app/Frameworks/llama.framework/llama" -verify_arch arm64
           fi
           mkdir -p Payload
           ditto "$app" Payload/Yiban.app
