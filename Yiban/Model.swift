@@ -115,7 +115,7 @@ actor Translator {
         if context != nil { return }
         guard Weights.installed else { throw Problem("请先安装离线模型。") }
         var opts = llama_model_default_params()
-        opts.use_mmap = true
+        opts.load_mode = LLAMA_LOAD_MODE_MMAP
         opts.n_gpu_layers = 99
         #if targetEnvironment(simulator)
         opts.n_gpu_layers = 0
@@ -146,18 +146,29 @@ actor Translator {
         var tokens = [llama_token](repeating:0,count:1536)
         let count = prompt.withCString { llama_tokenize(vocab,$0,Int32(prompt.utf8.count),&tokens,1536,true,true) }
         guard count > 0 else { throw Problem("单段内容太长，请分段翻译。") }
-        for start in stride(from:0,to:Int(count),by:128) {
+        guard let batch = llama_batch_ext_init(ctx) else { throw Problem("无法分配输入缓存。") }
+        defer { llama_batch_ext_free(batch) }
+        func step(_ ids: ArraySlice<llama_token>, at start: Int) throws {
             try Task.checkCancellation()
-            let n = Int32(min(128,Int(count)-start))
-            let status = tokens.withUnsafeMutableBufferPointer { p in
-                llama_decode(ctx,llama_batch_get_one(p.baseAddress!.advanced(by:start),n))
+            llama_batch_ext_clear(batch)
+            for (offset, token) in ids.enumerated() {
+                var position = llama_pos(start + offset)
+                let index = llama_batch_ext_add_token(batch, 0, token)
+                guard index >= 0, llama_batch_ext_set_pos(batch, index, &position),
+                      llama_batch_ext_set_output_logits(batch, index, offset == ids.count - 1)
+                else { throw Problem("无法准备推理输入。") }
             }
-            guard status == 0 else { throw Problem("输入处理失败，请缩短原文重试。") }
+            guard llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) == 0 else {
+                throw Problem("推理中断，请缩短输入再试。")
+            }
+        }
+        for start in stride(from:0,to:Int(count),by:128) {
+            try step(tokens[start..<min(start+128,Int(count))], at:start)
         }
         var output = [llama_token]()
         for _ in 0..<min(768,2048-Int(count)) {
             try Task.checkCancellation()
-            var token = llama_sampler_sample(sampler,ctx,-1)
+            let token = llama_sampler_sample(sampler,ctx,-1)
             if llama_vocab_is_eog(vocab, token) {
                 var bytes = [CChar](repeating:0,count:32768)
                 let n = llama_detokenize(vocab,output,Int32(output.count),&bytes,32768,true,false)
@@ -165,8 +176,7 @@ actor Translator {
                 return String(decoding:bytes.prefix(Int(n)).map { UInt8(bitPattern:$0) },as:UTF8.self).clean
             }
             output.append(token)
-            let ok = withUnsafeMutablePointer(to:&token) { llama_decode(ctx,llama_batch_get_one($0,1)) }
-            guard ok == 0 else { throw Problem("推理中断，请重试。") }
+            try step(output.suffix(1), at: Int(count) + output.count - 1)
         }
         throw Problem("译文过长，已停止生成。请拆成短句重试。")
     }

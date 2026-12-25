@@ -16,7 +16,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Run core checks
@@ -39,7 +39,7 @@ jobs:
           ditto "$app" Payload/Yiban.app
           ditto -c -k --keepParent Payload Yiban-unsigned.ipa
           unzip -tq Yiban-unsigned.ipa
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Yiban-unsigned
           path: Yiban-unsigned.ipa

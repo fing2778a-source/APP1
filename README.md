@@ -1,6 +1,6 @@
 # 译伴 · iPhone 离线翻译
 
-这是 SwiftUI 原生工程源码。需要 Mac 和能支持手机当前 iOS 版本的 Xcode。目标系统为 iOS 18 或更新版本。工程尚未在 Xcode 编译、签名或上机验证。压缩包不含模型、签名、开发者证书或已安装的 App。
+这是 SwiftUI 原生工程源码。需要 Mac 和能支持手机当前 iOS 版本的 Xcode。目标系统为 iOS 18 或更新版本。云端构建结果见 GitHub Actions。工程尚未签名或上机验证。压缩包不含模型、签名、开发者证书或已安装的 App。
 
 ## 在 Mac 上安装到 iPhone
 
