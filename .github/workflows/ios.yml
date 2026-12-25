@@ -13,7 +13,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
@@ -22,6 +22,8 @@ jobs:
       - name: Run core checks
         run: |
           set -euo pipefail
+          tools=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -1)
+          if [[ -n "$tools" ]]; then sudo xcode-select -s "$tools/Contents/Developer"; fi
           xcodebuild -version
           xcrun swiftc Yiban/Core.swift Tests/main.swift -o "$RUNNER_TEMP/core-tests"
           "$RUNNER_TEMP/core-tests"
@@ -35,13 +37,18 @@ jobs:
           test -x "$app/Yiban"
           xcrun lipo -verify_arch arm64 "$app/Yiban"
           plutil -lint "$app/Info.plist"
+          if otool -L "$app/Yiban" | grep -q '@rpath/llama.framework/llama'; then
+            test -f "$app/Frameworks/llama.framework/llama"
+            xcrun lipo -verify_arch arm64 "$app/Frameworks/llama.framework/llama"
+          fi
           mkdir -p Payload
           ditto "$app" Payload/Yiban.app
           ditto -c -k --keepParent Payload Yiban-unsigned.ipa
           unzip -tq Yiban-unsigned.ipa
+          shasum -a 256 Yiban-unsigned.ipa
       - uses: actions/upload-artifact@v6
         with:
           name: Yiban-unsigned
           path: Yiban-unsigned.ipa
-          retention-days: 7
+          retention-days: 30
           if-no-files-found: error
